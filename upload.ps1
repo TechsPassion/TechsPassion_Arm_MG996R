@@ -13,7 +13,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $here  = $PSScriptRoot
-$cli   = 'C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe'
+# arduino-cli from Arduino IDE 2 (installed for all users or just you), or one on the PATH
+$cli = @(
+  'C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe',
+  "$env:LOCALAPPDATA\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $cli) { $cli = (Get-Command arduino-cli -ErrorAction SilentlyContinue).Source }
+if (-not $cli) { throw 'arduino-cli not found: install Arduino IDE 2 (this script is for Windows).' }
 $cfg   = "$env:USERPROFILE\.arduinoIDE\arduino-cli.yaml"
 $fqbn  = 'esp32:esp32:esp32s3:PSRAM=opi'
 $name  = Split-Path $here -Leaf                  # the sketch: folder and .ino share the name (TechsPassion_Arm_MG996R)
@@ -45,13 +51,19 @@ foreach ($t in ($tries | Where-Object { $_ } | Select-Object -Unique)) {
 }
 if (-not $target) { throw 'Arm not found. Give its address (see README): .\upload.ps1 -Arm 192.168.x.x' }
 
-$m = Select-String -Path "$here\secrets.h" -Pattern '#define\s+OTA_PASSWORD\s+"([^"]+)"'
+$m = Select-String -Path "$here\secrets.h" -Pattern '^\s*#define\s+OTA_PASSWORD\s+"([^"]+)"' | Select-Object -First 1
 if (-not $m) { throw 'OTA_PASSWORD is missing in secrets.h' }
 $pass = $m.Matches[0].Groups[1].Value
 
 $size = (Get-Item $bin).Length
 Write-Host "Uploading $([math]::Round($size / 1KB)) KB over Wi-Fi..."
-$reply = & curl.exe --silent --show-error --max-time 180 -H "X-OTA-Password: $pass" -H 'Content-Type: application/octet-stream' -H 'Expect:' --data-binary "@$bin" "http://$target/update"
+# the password goes to curl in a short-lived file in your own temp folder, not on the command line
+# where other programs could read it
+$hdr = Join-Path $env:TEMP ("tp-arm-" + [guid]::NewGuid() + '.txt')
+[IO.File]::WriteAllText($hdr, "header = `"X-OTA-Password: $pass`"`n", (New-Object Text.UTF8Encoding $false))
+try {
+  $reply = & curl.exe --silent --show-error --max-time 180 -K $hdr -H 'Content-Type: application/octet-stream' -H 'Expect:' --data-binary "@$bin" "http://$target/update"
+} finally { Remove-Item $hdr -Force -ErrorAction SilentlyContinue }
 if ($LASTEXITCODE -ne 0 -or $reply -notmatch '^OK') { throw "Upload failed: $reply" }
 Write-Host 'Uploaded. The arm is restarting...'
 

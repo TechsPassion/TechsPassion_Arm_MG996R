@@ -19,7 +19,7 @@ h3{margin:0 0 10px;font-size:14px;text-transform:uppercase;letter-spacing:1px;co
 #cam{width:100%;border-radius:8px;background:#000;display:block;min-height:200px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 button{background:var(--blue);color:#fff;border:0;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer}
-button.alt{background:#24405e}button.red{background:var(--red)}button.sm{padding:4px 9px;font-size:13px}
+button.alt{background:#24405e}button.red{background:var(--red)}button.sm{padding:4px 9px;font-size:13px}@media (pointer:coarse){button.sm{padding:9px 12px;font-size:14px}}.tw{overflow-x:auto}
 button:active{transform:translateY(1px)}
 .joint{display:grid;grid-template-columns:84px 1fr 62px;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
 .joint:last-child{border:0}.joint .n{font-weight:600}.joint .v{text-align:right;font-variant-numeric:tabular-nums}
@@ -53,7 +53,7 @@ kbd{background:#0a1522;border:1px solid var(--line);border-radius:4px;padding:0 
   and use Test forward to check the arm reaches towards it (tick Swap forward if it pulls back). Light things only, close to the base.</p>
   <div class="row"><span id="sw" style="width:26px;height:26px;border-radius:6px;border:1px solid var(--line);background:#000"></span>
   <button id="fb" class="alt" onclick="trk.toggle('follow')">Follow: off</button><button id="cb" class="alt" onclick="trk.toggle('catch')">Catch it</button>
-  <button class="alt" onclick="trk.toggle('off')">Stop</button><span id="ts" class="dim"></span></div>
+  <button class="alt" onclick="trk.halt();api('/hold')">Stop</button><span id="ts" class="dim"></span></div>
   <div class="row" style="margin-top:8px"><label>Colour match <input type="range" id="tol" min="6" max="60" value="18" onchange="trk.save()"></label>
   <label><input type="checkbox" id="fx" onchange="trk.save()"> Swap left/right</label><label><input type="checkbox" id="fy" onchange="trk.save()"> Swap up/down</label></div>
   <div class="row" style="margin-top:8px"><button class="alt sm" onclick="trk.teach()">Teach grab spot</button><button class="alt sm" onclick="trk.fwd(1)">Test forward</button>
@@ -61,7 +61,7 @@ kbd{background:#0a1522;border:1px solid var(--line);border-radius:4px;padding:0 
  <div class="card" style="margin-top:14px"><h3>Poses</h3>
   <div class="row"><button onclick="api('/seq?op=add&pause='+gv('pause'))">Add current pose</button>
   <label>Pause after (ms) <input type="number" id="pause" value="500" min="0" max="60000" step="100"></label></div>
-  <table style="margin-top:8px"><thead><tr><th>#</th><th>Base</th><th>Shoulder</th><th>Elbow</th><th>Wrist</th><th>Grip</th><th>Pause</th><th></th></tr></thead><tbody id="poses"></tbody></table>
+  <div class="tw"><table style="margin-top:8px"><thead><tr><th>#</th><th>Base</th><th>Shoulder</th><th>Elbow</th><th>Wrist</th><th>Grip</th><th>Pause</th><th></th></tr></thead><tbody id="poses"></tbody></table></div>
   <div class="row" style="margin-top:8px"><button onclick="api('/seq?op=play&loop=0')">Play</button><button onclick="api('/seq?op=play&loop=1')">Play in a loop</button>
   <button class="alt" onclick="api('/seq?op=stop')">Stop</button><button class="alt" onclick="if(confirmClear())api('/seq?op=clear')">Clear all</button><span id="playing" class="dim"></span></div></div>
 </section>
@@ -69,33 +69,38 @@ kbd{background:#0a1522;border:1px solid var(--line);border-radius:4px;padding:0 
  <div class="card"><h3>Move</h3><div id="joints"></div>
   <div class="row" style="margin-top:8px"><button onclick="api('/home')">Rest</button><button class="alt" onclick="api('/act?name=ready')">Ready</button><button class="alt" onclick="api('/center')">All to 90&deg;</button>
   <button class="alt" onclick="api('/hold')">Hold here</button><button class="red" onclick="api('/relax')">Relax all</button></div>
-  <div class="row" style="margin-top:10px"><label style="flex:1">Speed <span id="spv"></span>&deg;/s<input type="range" id="sp" min="10" max="240" oninput="spv.textContent=this.value" onchange="api('/motion?speed='+this.value)"></label>
-  <label style="flex:1">Softness <span id="acv"></span><input type="range" id="ac" min="60" max="1500" step="20" oninput="acv.textContent=this.value" onchange="api('/motion?accel='+this.value)"></label></div>
+  <div class="row" style="margin-top:10px"><label style="flex:1">Speed <span id="spv"></span>&deg;/s<input type="range" id="sp" min="10" max="240" oninput="$('spv').textContent=this.value" onchange="api('/motion?speed='+this.value)"></label>
+  <label style="flex:1">Softness <span id="acv"></span><input type="range" id="ac" min="60" max="1500" step="20" oninput="$('acv').textContent=this.value" onchange="api('/motion?accel='+this.value)"></label></div>
   <p class="dim">Keys: <kbd>Q</kbd>/<kbd>A</kbd> base, <kbd>W</kbd>/<kbd>S</kbd> shoulder, <kbd>E</kbd>/<kbd>D</kbd> elbow, <kbd>R</kbd>/<kbd>F</kbd> wrist, <kbd>T</kbd>/<kbd>G</kbd> gripper,
   <kbd>H</kbd> rest, <kbd>L</kbd> light, <kbd>Space</kbd> hold. Softness: lower is gentler starts and stops.</p></div>
  <div class="card" style="margin-top:14px"><h3>Moves</h3><div class="row" id="acts"></div>
   <div class="row" style="margin-top:8px"><label><input type="checkbox" id="actloop"> Repeat</label><button class="alt sm" onclick="api('/seq?op=stop')">Stop</button>
-  <span class="dim">Each move lifts to Ready (all at 90&deg;), plays, then goes back to Rest.</span></div></div>
+  <span class="dim">Each move lifts to Ready (arm joints at 90&deg;, gripper closed), plays, then goes back to Rest.</span></div></div>
  <div class="card" style="margin-top:14px"><h3>Rest position and limits</h3>
   <p class="dim">Rest is where the arm sits on the desk: it goes there when it powers on, one servo after another, and after every move. Limits stop a joint before it hits something. Saved on the arm.
   Until you set them every joint stays between 45&deg; and 135&deg;.</p>
   <div class="row"><button id="tm" class="alt" onclick="api('/test?on='+(S&&S.test?0:1))">Test limits: off</button></div>
   <p id="tmh" class="dim" style="display:none;color:#ffcf6b">Test limits is ON: the joints can go 0 to 180&deg;, slowly (15&deg;/s). Use +1 / -1 and stop as soon as a joint
   touches something or the servo starts to buzz, back off 2 to 3&deg;, then press Min here or Max here. Turn it off when done.</p>
-  <table><thead><tr><th></th><th>Rest</th><th>Min</th><th>Max</th><th></th></tr></thead><tbody id="cfg"></tbody></table>
+  <div class="tw"><table><thead><tr><th></th><th>Rest</th><th>Min</th><th>Max</th><th></th></tr></thead><tbody id="cfg"></tbody></table></div>
   <label style="display:block;margin-top:8px"><input type="checkbox" id="gmax" onchange="api('/motion?gmax='+(this.checked?1:0))"> Gripper opens towards Max</label></div>
 </section></main><div id="msg"></div>
 <script>
-const N=['Base','Shoulder','Elbow','Wrist','Gripper'],K='qwertasdfg';let S=null,drag=-1,tq={},built=false;
+const N=['Base','Shoulder','Elbow','Wrist','Gripper'],K='qwertasdfg';let S=null,drag=-1,tq={},built=false,miss=0,T={},grace={},posesKey='';
 const $=id=>document.getElementById(id),gv=id=>$(id).value;
 function toast(t){const m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(m.t);m.t=setTimeout(()=>m.style.display='none',2200)}
-function get(u,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||2500);return fetch(u,{cache:'no-store',signal:c.signal}).finally(()=>clearTimeout(t))}
-function api(p){return get(p+(p.includes('?')?'&':'?')+'t='+Date.now()).then(r=>r.json()).then(j=>{if(j&&j.err)toast(j.err);poll();return j}).catch(()=>toast('No answer from the arm'))}
+function get(u,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||2500);return fetch(u,{cache:'no-store',signal:c.signal,headers:{'X-Arm':'1'}}).finally(()=>clearTimeout(t))}
+// a control the user touched in the last moment is not overwritten by the regular refresh (phones do not always focus it)
+['pointerdown','input','change'].forEach(ev=>document.addEventListener(ev,e=>{if(e.target&&e.target.id)T[e.target.id]=Date.now()},true));
+const mine=id=>document.activeElement===$(id)||Date.now()-(T[id]||0)<1500;
+addEventListener('pointerup',()=>{if(drag>=0){grace[drag]=Date.now()+500;drag=-1}});addEventListener('pointercancel',()=>{if(drag>=0){grace[drag]=Date.now()+500;drag=-1}});
+const HANDS=['/set','/home','/center','/hold','/relax','/seq','/act','/grip','/test'];
+function api(p){if(trk.mode!='off'&&HANDS.some(h=>p.startsWith(h)))trk.halt();return get(p+(p.includes('?')?'&':'?')+'t='+Date.now()).then(r=>r.json()).then(j=>{if(j&&j.err)toast(j.err);poll();return j}).catch(()=>toast('No answer from the arm'))}
 function confirmClear(){return confirm('Delete all saved poses?')}
-function send(i,a){const now=Date.now();if(tq[i]&&now-tq[i].t<60){clearTimeout(tq[i].h);tq[i].h=setTimeout(()=>send(i,a),60);return}
+function send(i,a){if(trk.mode!='off')trk.halt();const now=Date.now();if(tq[i]&&now-tq[i].t<60){clearTimeout(tq[i].h);tq[i].h=setTimeout(()=>send(i,a),60);return}
  tq[i]={t:now};get('/set?j='+i+'&a='+a+'&t='+now,1500).catch(()=>{})}
 function build(){let h='',c='';N.forEach((n,i)=>{h+=`<div class="joint" id="j${i}"><span class="n">${n}</span><input type="range" id="r${i}" min="0" max="180" step="0.5"
- oninput="send(${i},this.value);$('v${i}').textContent=(+this.value).toFixed(1)+'°'" onpointerdown="drag=${i}" onpointerup="drag=-1" onblur="drag=-1"><span class="v" id="v${i}"></span>
+ oninput="send(${i},this.value);$('v${i}').textContent=(+this.value).toFixed(1)+'°'" onpointerdown="drag=${i}"><span class="v" id="v${i}"></span>
  <div class="ctl"><button class="alt sm" onclick="nudge(${i},-5)">-5</button><button class="alt sm" onclick="nudge(${i},-1)">-1</button><button class="alt sm" onclick="nudge(${i},1)">+1</button>
  <button class="alt sm" onclick="nudge(${i},5)">+5</button>${i==4?'<button class="sm" onclick="api(\'/grip?open=1\')">Open</button><button class="sm" onclick="api(\'/grip?open=0\')">Close</button>':''}
  <button class="alt sm" onclick="api('/cfg?j=${i}&here=1')">Use as rest</button></div></div>`;
@@ -103,32 +108,38 @@ function build(){let h='',c='';N.forEach((n,i)=>{h+=`<div class="joint" id="j${i
  <td><button class="sm" onclick="api('/cfg?j=${i}&home='+gv('h${i}')+'&min='+gv('mn${i}')+'&max='+gv('mx${i}'))">Save</button>
  <button class="alt sm" onclick="api('/cfg?j=${i}&minhere=1')">Min here</button><button class="alt sm" onclick="api('/cfg?j=${i}&maxhere=1')">Max here</button></td></tr>`});
  $('joints').innerHTML=h;$('cfg').innerHTML=c;built=true}
-function nudge(i,d){if(S)api('/set?j='+i+'&a='+(S.j[i].t+d))}
+function nudge(i,d){if(!S)return;const a=S.j[i].t+d;S.j[i].t=a;api('/set?j='+i+'&a='+a)}   // quick taps add up
 function chip(id,ok,t){const e=$(id);e.className='chip '+(ok?'ok':'bad');e.textContent=t}
-function render(){const s=S;chip('c-wifi',1,(s.ap?'Hotspot ':'Wi-Fi ')+s.ip+(s.ap?'':' '+s.rssi+' dBm'));chip('c-pca',s.pca,s.pca?'Servo board OK':'Servo board not found (I2C: '+(s.i2c||'nothing')+')');
- chip('c-cam',s.cam,s.cam?'Camera OK':'No camera');$('c-fw').textContent='v'+s.fw;
- s.j.forEach((j,i)=>{const r=$('r'+i);r.min=s.test?0:j.mn;r.max=s.test?180:j.mx;if(drag!=i){r.value=j.t;$('v'+i).textContent=j.p.toFixed(1)+'°'}
+function render(){const s=S;chip('c-wifi',miss<3,miss>=3?'No answer from the arm':(s.ap?'Hotspot ':'Wi-Fi ')+s.ip+(s.ap?'':' '+s.rssi+' dBm'));chip('c-pca',s.pca,s.pca?'Servo board OK':'Servo board not found (I2C: '+(s.i2c||'nothing')+')');
+ chip('c-cam',s.cam,s.cam?'Camera OK':'No camera');$('c-fw').textContent=s.ota>=0?'Updating '+s.ota+'%':'v'+s.fw;
+ s.j.forEach((j,i)=>{const r=$('r'+i);r.min=s.test?0:j.mn;r.max=s.test?180:j.mx;if(drag!=i&&Date.now()>(grace[i]||0)){r.value=j.t;$('v'+i).textContent=j.p.toFixed(1)+'°'}
   $('j'+i).classList.toggle('off',!j.on);const a=document.activeElement;
   [['h',j.h],['mn',j.mn],['mx',j.mx]].forEach(([k,v])=>{const e=$(k+i);if(e!==a)e.value=v})});
- const a=document.activeElement;if(a!==$('sp')){$('sp').value=s.speed;$('spv').textContent=s.speed}if(a!==$('ac')){$('ac').value=s.accel;$('acv').textContent=s.accel}
+ if(!mine('sp')){$('sp').value=s.speed;$('spv').textContent=s.speed}if(!mine('ac')){$('ac').value=s.accel;$('acv').textContent=s.accel}
  $('gmax').checked=!!s.gmax;const tm=$('tm');tm.textContent='Test limits: '+(s.test?'ON':'off');tm.className=s.test?'red':'alt';$('tmh').style.display=s.test?'block':'none';const lt=$('lt');lt.textContent=s.light.on?'Light on':'Light off';lt.className=s.light.on?'':'alt';
- if(a!==$('lc'))$('lc').value=s.light.c;if(a!==$('lv'))$('lv').value=s.light.lv;
- if(a!==$('q')){$('fs').value=s.camcfg.fs;$('vf').checked=!!s.camcfg.vf;$('hm').checked=!!s.camcfg.hm;$('q').value=s.camcfg.q}
- $('poses').innerHTML=s.poses.map((p,k)=>`<tr${s.step==k?' style="background:#1d3a57"':''}><td>${k+1}</td>${p.slice(0,5).map(v=>'<td>'+v.toFixed(1)+'</td>').join('')}<td>${p[5]}</td>
-  <td><button class="sm" onclick="api('/seq?op=go&i=${k}')">Go</button> <button class="alt sm" onclick="api('/seq?op=del&i=${k}')">x</button></td></tr>`).join('')||'<tr><td colspan="8" class="dim">No poses yet: move the arm, then "Add current pose".</td></tr>';
+ if(!mine('lc'))$('lc').value=s.light.c;if(!mine('lv'))$('lv').value=s.light.lv;
+ if(!mine('q')&&!mine('fs')&&!mine('vf')&&!mine('hm')){$('fs').value=s.camcfg.fs;$('vf').checked=!!s.camcfg.vf;$('hm').checked=!!s.camcfg.hm;$('q').value=s.camcfg.q}
+ const pk=JSON.stringify([s.poses,s.step]);if(pk!=posesKey){posesKey=pk;$('poses').innerHTML=s.poses.map((p,k)=>`<tr${s.step==k?' style="background:#1d3a57"':''}><td>${k+1}</td>${p.slice(0,5).map(v=>'<td>'+v.toFixed(1)+'</td>').join('')}<td>${p[5]}</td>
+  <td><button class="sm" onclick="api('/seq?op=go&i=${k}')">Go</button> <button class="alt sm" onclick="api('/seq?op=del&i=${k}')">x</button></td></tr>`).join('')||'<tr><td colspan="8" class="dim">No poses yet: move the arm, then "Add current pose".</td></tr>'}
  $('playing').textContent=s.play&&s.act=='poses'?('Playing pose '+(s.step+1)+(s.loop?' (loop)':'')):'';
  if(!$('acts').children.length)$('acts').innerHTML=s.acts.filter(([n])=>n!='ready').map(([n,l])=>`<button id="a-${n}" onclick="api('/act?name=${n}&loop='+($('actloop').checked?1:0))">${l}</button>`).join('');
  s.acts.filter(([n])=>n!='ready').forEach(([n])=>{$('a-'+n).className=s.play&&s.act==n?'red':''})}
-let busy=false;function poll(){if(busy)return;busy=true;get('/state?t='+Date.now(),2000).then(r=>r.json()).then(s=>{S=s;if(!built)build();render()}).catch(()=>{}).finally(()=>busy=false)}
+let busy=false;function poll(){if(busy)return;busy=true;get('/state?t='+Date.now(),2000).then(r=>r.json()).then(s=>{S=s;miss=0;if(!built)build();render()}).catch(()=>{if(++miss>=3&&S)render()}).finally(()=>busy=false)}
 function camSet(){api('/cam?fs='+gv('fs')+'&vf='+($('vf').checked?1:0)+'&hm='+($('hm').checked?1:0)+'&q='+gv('q'))}
-function snap(){const a=document.createElement('a');a.href='http://'+location.hostname+':81/capture?t='+Date.now();a.download='arm-'+Date.now()+'.jpg';a.click()}
+function snap(){const im=$('cam');if(!im.naturalWidth){toast('Camera picture not ready');return}const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;
+ try{c.getContext('2d').drawImage(im,0,0);c.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='arm-'+Date.now()+'.jpg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)},'image/jpeg',0.92)}
+ catch(e){window.open('/capture?t='+Date.now(),'_blank')}}
 document.addEventListener('keydown',e=>{if(e.target.tagName=='INPUT'||e.target.tagName=='SELECT'||!S)return;const k=e.key.toLowerCase();
  if(k==' '){e.preventDefault();api('/hold');return}if(k=='h'){api('/home');return}if(k=='l'){api('/light?on='+(S.light.on?0:1));return}const x=K.indexOf(k);if(x<0)return;
- const i=x%5,d=(x<5?1:-1)*(e.shiftKey?5:2);api('/set?j='+i+'&a='+(S.j[i].t+d))});
+ const i=x%5,d=(x<5?1:-1)*(e.shiftKey?5:2);nudge(i,d)});
 $('cam').crossOrigin='anonymous';$('cam').src='http://'+location.hostname+':81/stream';$('cam').onerror=()=>setTimeout(()=>{$('cam').src='http://'+location.hostname+':81/stream?'+Date.now()},2000);
 
 // ---- follow and catch: the page looks at the camera picture itself, the arm only gets small moves
-const trk={mode:'off',pick:null,goal:null,b:null,lost:0,ok:0,steps:0,busy:false,
+const trk={mode:'off',pick:null,goal:null,b:null,lost:0,ok:0,steps:0,busy:false,tm:[],lifting:false,ow:0,oh:0,
+ later(f,ms){this.tm.push(setTimeout(f,ms))},
+ call(p){return get(p+(p.includes('?')?'&':'?')+'t='+Date.now(),2000).then(r=>r.json()).catch(()=>({}))},
+ halt(t){this.tm.forEach(clearTimeout);this.tm=[];this.mode='off';this.lifting=false;this.ui();this.status(t||'')},
+ ui(){$('fb').textContent='Follow: '+(this.mode=='follow'?'on':'off');$('fb').className=this.mode=='follow'?'':'alt';$('cb').className=this.mode=='catch'?'red':'alt'},
  pc:Object.assign(document.createElement('canvas'),{width:96,height:72}),
  load(){try{const c=JSON.parse(localStorage.armTrk||'{}');this.pick=c.pick||null;this.goal=c.goal||null;
   ['fx','fy','ff'].forEach(k=>$(k).checked=!!c[k]);if(c.tol)$('tol').value=c.tol}catch(e){}this.swatch()},
@@ -149,21 +160,25 @@ const trk={mode:'off',pick:null,goal:null,b:null,lost:0,ok:0,steps:0,busy:false,
    else{const[h,s2,v]=this.hsv(r,g,b);const dh=Math.min(Math.abs(h-ph),360-Math.abs(h-ph));m=dh<tol&&s2>Math.max(0.2,ps*0.5)&&v>0.12}
    if(m){n++;sx+=x;sy+=y;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}}
   if(n<20)return null;return{x:sx/n/96,y:sy/n/72,a:n/(96*72),box:[x0/96,y0/72,(x1+1)/96,(y1+1)/72]}},
- draw(){const c=$('ov'),im=$('cam');c.width=im.clientWidth;c.height=im.clientHeight;const x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);
+ draw(){const c=$('ov'),im=$('cam');if(im.clientWidth!=this.ow||im.clientHeight!=this.oh){this.ow=c.width=im.clientWidth;this.oh=c.height=im.clientHeight}const x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);
   const g=this.goal||{x:.5,y:.5};x.strokeStyle='#ffcf6b';x.lineWidth=2;x.beginPath();x.arc(g.x*c.width,g.y*c.height,10,0,7);x.stroke();
   if(this.b){const[a,b,e,f]=this.b.box;x.strokeStyle=this.mode=='off'?'#4C96D7':'#8fe3a1';x.strokeRect(a*c.width,b*c.height,(e-a)*c.width,(f-b)*c.height)}},
  status(t){$('ts').textContent=t},
- toggle(m){if(m!='off'&&!this.pick){toast('Click the object in the picture first');return}
+ async toggle(m){if(m=='off'||this.mode==m){this.halt();return}
+  if(!this.pick){toast('Click the object in the picture first');return}
   if(m=='catch'&&!this.goal){toast('Teach the grab spot first');return}
-  this.mode=this.mode==m?'off':m;this.steps=0;this.ok=0;this.lost=0;
-  if(this.mode!='off')api('/act?name=ready');
-  if(this.mode=='catch'){this.phase='seek';setTimeout(()=>api('/grip?open=1'),1500)}
-  $('fb').textContent='Follow: '+(this.mode=='follow'?'on':'off');$('fb').className=this.mode=='follow'?'':'alt';$('cb').className=this.mode=='catch'?'red':'alt';
-  this.status(this.mode=='off'?'':this.mode=='follow'?'Following':'Looking for it')},
+  if(S&&S.test){toast('Turn off Test limits first');return}
+  this.halt();this.mode=m;this.steps=0;this.ok=0;this.lost=0;this.phase='seek';this.ui();
+  const r=await this.call('/act?name=ready');if(this.mode!=m)return;
+  if(!r.ok){this.halt(r.err||'The arm did not answer');return}
+  this.lifting=true;this.status('Lifting to Ready')},
  teach(){if(!this.b){toast('I cannot see the object');return}this.goal={x:this.b.x,y:this.b.y,a:this.b.a};this.save();toast('Grab spot saved')},
- fwd(k){const f=$('ff').checked?-1:1;get(`/jog?s=${-3*k*f}&e=${-3*k*f}&t=${Date.now()}`).catch(()=>{})},
+ fwd(k){const f=$('ff').checked?-1:1,v=Math.max(-10,Math.min(10,-3*k*f));this.call(`/jog?s=${v}&e=${v}`).then(r=>{if(r.err)toast(r.err)})},
  jog(q){this.busy=true;return get('/jog?'+q+'&t='+Date.now(),1500).catch(()=>{}).finally(()=>this.busy=false)},
- async tick(){this.b=this.find();this.draw();if(this.mode=='off'||this.busy)return;
+ async tick(){if(this.mode=='off'&&!this.pick)return;this.b=this.find();this.draw();if(this.mode=='off'||this.busy)return;
+  if(this.lifting){if(!S||S.play)return;this.lifting=false;   // Ready reached: start looking
+   if(this.mode=='catch'){this.call('/grip?open=1');this.busy=true;this.later(()=>{this.busy=false},700)}
+   this.status(this.mode=='follow'?'Following':'Looking for it');return}
   if(!this.b){if(++this.lost>8)this.status('Lost it: hold the object in view');return}this.lost=0;
   const g=this.goal||{x:.5,y:.5,a:.08},ex=this.b.x-g.x,ey=this.b.y-g.y,sx=$('fx').checked?-1:1,sy=$('fy').checked?-1:1,f=$('ff').checked?-1:1;
   const cl=(v,m)=>Math.max(-m,Math.min(m,v)),q=[];
@@ -173,10 +188,10 @@ const trk={mode:'off',pick:null,goal:null,b:null,lost:0,ok:0,steps:0,busy:false,
   if(this.mode=='catch'){
    if(this.phase=='seek'){this.ok=centred?this.ok+1:0;if(this.ok>3){this.phase='reach';this.status('Reaching')}}
    else if(this.phase=='reach'){
-    if(this.b.a>=g.a*0.9&&centred){this.phase='grab';this.status('Grabbing');api('/grip?open=0');
-     setTimeout(()=>{this.phase='lift';this.status('Lifting');this.fwd(-3);setTimeout(()=>this.fwd(-3),500);
-      setTimeout(()=>{this.mode='off';this.toggle('off');this.status('Caught it')},1800)},1200);return}
-    if(++this.steps>45){this.status('Could not reach it: moving back');this.toggle('off');this.fwd(-4);return}
+    if(this.b.a>=g.a*0.9&&centred){this.phase='grab';this.status('Grabbing');this.call('/grip?open=0');
+     this.later(()=>{this.phase='lift';this.status('Lifting');this.fwd(-3);this.later(()=>this.fwd(-3),500);
+      this.later(()=>this.halt('Caught it'),1800)},1200);return}
+    if(++this.steps>45){this.halt('Could not reach it: back to Ready');this.call('/act?name=ready');return}
     q.push('s='+(-1.2*f),'e='+(-1.2*f))}
    else return}
   if(q.length)this.jog(q.join('&'))}};

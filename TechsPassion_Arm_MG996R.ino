@@ -20,7 +20,7 @@
 #include "esp_http_server.h"
 #include "secrets.h"  // WIFI_SSID / WIFI_PASSWORD / AP_SSID / AP_PASSWORD / OTA_PASSWORD
 
-#define FW_VERSION "1.2.0"
+#define FW_VERSION "1.3.0"
 #define HOSTNAME   "techspassion-arm"
 
 // ---------------------------------------------------------------- pins
@@ -123,13 +123,15 @@ Pose actBuf[24];
 uint32_t arrivedAt = 0;
 
 // start-up
-int wakeNext = NJ;       // next joint to wake; NJ = all awake
+bool wakeReq[NJ] = {false};   // joints waiting to be powered, one after another (less current at once)
 uint32_t wakeAt = 0;
+bool calibrated = false;      // a Rest position and limits are saved on the arm
 
 bool pcaOk = false, camOk = false, apMode = false;
 volatile bool otaBusy = false;
 volatile int otaPct = 0;
-uint32_t restartAtMs = 0;
+volatile uint32_t restartAtMs = 0;
+int i2cErrors = 0;            // writes to the PCA9685 that failed in a row
 
 Preferences prefs;
 SemaphoreHandle_t lock;
@@ -150,18 +152,18 @@ int pcaR(uint8_t reg, uint8_t *buf, int n) {
   for (int i = 0; i < got; i++) buf[i] = Wire.read();
   return got;
 }
-void pcaChannel(int ch, uint16_t on, uint16_t off) {
+bool pcaChannel(int ch, uint16_t on, uint16_t off) {
   Wire.beginTransmission(PCA_ADDR);
   Wire.write(0x06 + 4 * ch);
   Wire.write(on & 0xFF); Wire.write(on >> 8); Wire.write(off & 0xFF); Wire.write(off >> 8);
-  Wire.endTransmission();
+  return Wire.endTransmission() == 0;
 }
 uint16_t phase(int ch) { return ch * 700; }   // each servo's pulse starts at a different time: smaller current peaks
-void pcaPulse(int ch, int ticks) { pcaChannel(ch, phase(ch), (phase(ch) + ticks) & 0x0FFF); }
-void pcaOff(int ch) { pcaChannel(ch, 0, 0x1000); }
+bool pcaPulse(int ch, int ticks) { return pcaChannel(ch, phase(ch), (phase(ch) + ticks) & 0x0FFF); }
+bool pcaOff(int ch) { return pcaChannel(ch, 0, 0x1000); }
 
 float ticksToAngle(int t) { return (t * TICK_US - PULSE_MIN_US) * 180.0f / (PULSE_MAX_US - PULSE_MIN_US); }
-int angleToTicks(float a) { return (int)lroundf((PULSE_MIN_US + a * (PULSE_MAX_US - PULSE_MIN_US) / 180.0f) / TICK_US); }
+int angleToTicks(float a) { a = constrain(a, 0.0f, 180.0f); return (int)lroundf((PULSE_MIN_US + a * (PULSE_MAX_US - PULSE_MIN_US) / 180.0f) / TICK_US); }
 
 // Returns true when the PCA9685 was already running from before a restart (new code, reset button):
 // then the servos are still holding and we pick up where they are instead of jumping.
@@ -170,11 +172,12 @@ bool pcaBegin(bool &warm) {
   Wire.beginTransmission(PCA_ADDR);
   if (Wire.endTransmission() != 0) return false;
   uint8_t mode1 = 0, pre = 0;
-  pcaR(0x00, &mode1, 1); pcaR(0xFE, &pre, 1);
-  if (pre == PCA_PRESCALE && !(mode1 & 0x10)) { warm = true; return true; }
-  pcaW(0x00, 0x10);                 // sleep, so the prescaler can be set
+  bool readOk = pcaR(0x00, &mode1, 1) == 1 && pcaR(0xFE, &pre, 1) == 1;
+  if (readOk && pre == PCA_PRESCALE && !(mode1 & 0x10) && (mode1 & 0x20)) { warm = true; return true; }
+  pcaW(0x00, 0x30);                 // sleep (and auto-increment), so the prescaler can be set
   pcaW(0xFE, PCA_PRESCALE);
   pcaW(0x01, 0x04);                 // totem-pole outputs
+  pcaW(0xFA, 0); pcaW(0xFB, 0); pcaW(0xFC, 0); pcaW(0xFD, 0x10);   // every output off before waking: no stray pulse
   pcaW(0x00, 0x20);                 // wake, register auto-increment
   delay(1);
   for (int ch = 0; ch < 16; ch++) pcaOff(ch);
@@ -206,10 +209,14 @@ void loadSettings() {
     J[i].home = have ? h[i] : DEFAULT_HOME[i]; J[i].minA = have ? mn[i] : SAFE_MIN; J[i].maxA = have ? mx[i] : SAFE_MAX;
     J[i].pos = J[i].target = J[i].home; J[i].vel = 0; J[i].vlim = speedDps; J[i].on = false; J[i].lastTicks = -1;
   }
+  calibrated = have;
   speedDps = prefs.getFloat("speed", 90); accelDps2 = prefs.getFloat("accel", 300); gripOpenIsMax = prefs.getBool("gmax", true);
   nPoses = constrain(prefs.getInt("np", 0), 0, MAX_POSES);
   if (nPoses && prefs.getBytes("poses", poses, sizeof(Pose) * nPoses) != sizeof(Pose) * nPoses) nPoses = 0;
   prefs.getBytes("cam", &cam, sizeof cam);
+  bool fsOk = false; for (auto &c : CAM_SIZES) if (c.fs == cam.fs) fsOk = true;
+  if (!fsOk) cam.fs = FRAMESIZE_VGA;
+  cam.q = constrain(cam.q, 10, 40); cam.vf = cam.vf ? 1 : 0; cam.hm = cam.hm ? 1 : 0;
   uint8_t lb[5];
   if (prefs.getBytes("light", lb, 5) == 5) { lightOn = lb[0]; lightR = lb[1]; lightG = lb[2]; lightB = lb[3]; lightLevel = lb[4]; }
 }
@@ -230,14 +237,22 @@ void moveAll(const float *a, float pct = 100) {        // all joints together: e
     J[i].target = clampJ(i, a[i]);
     float top = min(360.0f, topSpeed() * pct / 100.0f);
     J[i].vlim = far > 0.5f ? max(2.0f, top * d[i] / far) : top;
-    if (!J[i].on) { J[i].pos = J[i].target; J[i].vel = 0; J[i].on = true; }
+    if (!J[i].on) wakeReq[i] = true;      // powered by the wake queue in loop(), one after another
   }
 }
 
-void holdAll() { for (int i = 0; i < NJ; i++) { J[i].target = J[i].pos; J[i].vel = 0; } playing = false; }
-void relaxAll() { playing = false; wakeNext = NJ; for (int i = 0; i < NJ; i++) { J[i].on = false; J[i].vel = 0; J[i].target = J[i].pos; } }
+void holdAll() { for (int i = 0; i < NJ; i++) { J[i].target = J[i].pos; J[i].vel = 0; wakeReq[i] = false; } playing = false; }
+void relaxAll() { playing = false; for (int i = 0; i < NJ; i++) { J[i].on = false; J[i].vel = 0; J[i].target = J[i].pos; wakeReq[i] = false; } }
+void stopWhereItIs() { for (int i = 0; i < NJ; i++) if (J[i].on) J[i].target = J[i].pos; }   // a new program starts from here
+void wakeTick() {               // power the next waiting joint (called from loop under the lock)
+  if ((int32_t)(millis() - wakeAt) < 0) return;
+  for (int i = 0; i < NJ; i++) if (wakeReq[i] && !J[i].on) {
+    J[i].pos = J[i].target; J[i].vel = 0; J[i].on = true; wakeReq[i] = false; wakeAt = millis() + START_GAP_MS; return;
+  } else wakeReq[i] = false;
+}
 
 bool allArrived() {
+  for (int i = 0; i < NJ; i++) if (wakeReq[i]) return false;
   for (int i = 0; i < NJ; i++) if (J[i].on && (fabsf(J[i].target - J[i].pos) > 0.05f || fabsf(J[i].vel) > 0.5f)) return false;
   return true;
 }
@@ -247,7 +262,7 @@ bool allArrived() {
 void motionStep(float dt) {
   for (int i = 0; i < NJ; i++) {
     Joint &j = J[i];
-    if (!j.on) { if (j.lastTicks != 0 && pcaOk) { pcaOff(i); j.lastTicks = 0; } continue; }
+    if (!j.on) { if (j.lastTicks != 0 && pcaOk && pcaOff(i)) j.lastTicks = 0; continue; }
     float d = j.target - j.pos;
     float vcap = min(j.vlim, sqrtf(2.0f * accelDps2 * fabsf(d)));
     float want = d >= 0 ? vcap : -vcap;
@@ -255,9 +270,18 @@ void motionStep(float dt) {
     j.vel += dv;
     float step = j.vel * dt;
     if ((d >= 0 && step >= d) || (d <= 0 && step <= d) || (fabsf(d) < 0.05f && fabsf(j.vel) < 2)) { j.pos = j.target; j.vel = 0; }
-    else j.pos += step;
+    else {
+      // a joint that overshoots (a slider pulled back while it was moving fast) stops at its limit, never past it
+      float lo = testMode ? 0.0f : j.minA, hi = testMode ? 180.0f : j.maxA, np = j.pos + step;
+      if (np > hi && np > j.pos) { np = max(j.pos, hi); j.vel = 0; }
+      else if (np < lo && np < j.pos) { np = min(j.pos, lo); j.vel = 0; }
+      j.pos = np;
+    }
     int t = angleToTicks(j.pos);
-    if (t != j.lastTicks && pcaOk) { pcaPulse(i, t); j.lastTicks = t; }
+    if (t != j.lastTicks && pcaOk) {
+      if (pcaPulse(i, t)) { j.lastTicks = t; i2cErrors = 0; }
+      else if (++i2cErrors > 25) { pcaOk = false; Serial.println("PCA9685 stopped answering: looking for it again"); }
+    }
   }
 }
 
@@ -281,13 +305,16 @@ bool qp(httpd_req_t *req, const char *key, char *out, size_t n) {
   if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK) return false;
   return httpd_query_key_value(q, key, out, n) == ESP_OK;
 }
-bool qf(httpd_req_t *req, const char *key, float &v) { char b[24]; if (!qp(req, key, b, sizeof b)) return false; v = atof(b); return true; }
+bool qf(httpd_req_t *req, const char *key, float &v) {
+  char b[24], *end; if (!qp(req, key, b, sizeof b)) return false;
+  float x = strtof(b, &end); if (end == b || !isfinite(x)) return false;   // "nan", "inf" or text: ignored
+  v = x; return true;
+}
 bool qi(httpd_req_t *req, const char *key, int &v) { char b[24]; if (!qp(req, key, b, sizeof b)) return false; v = atoi(b); return true; }
 
 esp_err_t sendJson(httpd_req_t *req, const char *s) {
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   return httpd_resp_sendstr(req, s);
 }
 esp_err_t sendErr(httpd_req_t *req, const char *why) {
@@ -343,12 +370,12 @@ esp_err_t set_handler(httpd_req_t *req) {
 
 esp_err_t home_handler(httpd_req_t *req) {
   float a[NJ]; for (int i = 0; i < NJ; i++) a[i] = J[i].home;
-  LOCKED(playing = false; wakeNext = NJ; moveAll(a, 40));    // Rest: gently down onto the desk
+  LOCKED(playing = false; moveAll(a, 40));    // Rest: gently down onto the desk
   return sendOk(req);
 }
 esp_err_t center_handler(httpd_req_t *req) {    // for fitting the horns: every servo at 90
   float a[NJ]; for (int i = 0; i < NJ; i++) a[i] = 90;
-  LOCKED(playing = false; wakeNext = NJ; moveAll(a));
+  LOCKED(playing = false; moveAll(a));
   return sendOk(req);
 }
 esp_err_t hold_handler(httpd_req_t *req) { LOCKED(holdAll()); return sendOk(req); }
@@ -387,7 +414,7 @@ esp_err_t act_handler(httpd_req_t *req) {
       }
     }
     prog = actBuf; progN = k; progBuiltin = true; progName = a->name;
-    wakeNext = NJ; playing = true; playLoop = loopOn && !toReady; playStep = -1; arrivedAt = 0;
+    stopWhereItIs(); playing = true; playLoop = loopOn && !toReady; playStep = -1; arrivedAt = 0;
   }
   xSemaphoreGive(lock);
   return sendOk(req);
@@ -399,7 +426,9 @@ esp_err_t jog_handler(httpd_req_t *req) {
   float d[NJ] = {0}; bool any = false;
   for (int i = 0; i < NJ; i++) if (qf(req, keys[i], d[i])) any = true;
   if (!any) return sendErr(req, "nothing to move");
-  LOCKED(playing = false; for (int i = 0; i < NJ; i++) if (d[i] != 0) moveOne(i, J[i].target + constrain(d[i], -10.0f, 10.0f)));
+  if (testMode) return sendErr(req, "Turn off Test limits first");
+  // from where the joint IS (not where it is heading), so quick repeated jogs never pile up
+  LOCKED(playing = false; for (int i = 0; i < NJ; i++) if (d[i] != 0 && J[i].on) moveOne(i, J[i].pos + constrain(d[i], -10.0f, 10.0f)));
   return sendOk(req);
 }
 
@@ -409,7 +438,11 @@ esp_err_t test_handler(httpd_req_t *req) {
   int on = 0; qi(req, "on", on);
   LOCKED(
     playing = false; testMode = on;
-    for (int i = 0; i < NJ; i++) { J[i].target = clampJ(i, J[i].target); J[i].vlim = topSpeed(); });
+    for (int i = 0; i < NJ; i++) {
+      bool outside = J[i].pos < J[i].minA || J[i].pos > J[i].maxA;
+      J[i].target = clampJ(i, J[i].target);
+      J[i].vlim = (!on && outside) ? TEST_SPEED : topSpeed();   // back inside the limits slowly
+    });
   return sendOk(req);
 }
 
@@ -436,13 +469,17 @@ esp_err_t cfg_handler(httpd_req_t *req) {
   float h = J[j].home, mn = J[j].minA, mx = J[j].maxA;
   qf(req, "home", h); qf(req, "min", mn); qf(req, "max", mx); qi(req, "here", here);
   qi(req, "minhere", minHere); qi(req, "maxhere", maxHere);
-  if (here) h = J[j].target;
-  if (minHere) mn = J[j].target;
-  if (maxHere) mx = J[j].target;
+  if (here || minHere || maxHere) {          // where the joint really is now, and stop it there
+    float p;
+    LOCKED(p = J[j].pos; if (J[j].on) { J[j].target = p; J[j].vel = 0; });
+    if (here) h = p;
+    if (minHere) mn = p;
+    if (maxHere) mx = p;
+  }
   mn = constrain(mn, 0, 180); mx = constrain(mx, 0, 180);
   if (mn > mx - 2) return sendErr(req, "Min must be below Max");
-  h = constrain(h, mn, mx);
-  LOCKED(J[j].home = h; J[j].minA = mn; J[j].maxA = mx; J[j].target = clampJ(j, J[j].target); saveJoints());
+  if (h < mn || h > mx) return sendErr(req, "Rest must be between Min and Max: save the limits first");
+  LOCKED(J[j].home = h; J[j].minA = mn; J[j].maxA = mx; J[j].target = clampJ(j, J[j].target); J[j].vlim = topSpeed(); saveJoints());
   return sendOk(req);
 }
 
@@ -458,10 +495,10 @@ esp_err_t seq_handler(httpd_req_t *req) {
     if (i < 0 || i >= nPoses) err = "no such pose";
     else { playing = false; for (int k = i; k < nPoses - 1; k++) poses[k] = poses[k + 1]; nPoses--; savePoses(); }
   } else if (!strcmp(op, "go")) {
-    if (i < 0 || i >= nPoses) err = "no such pose"; else { playing = false; wakeNext = NJ; moveAll(poses[i].a); }
+    if (i < 0 || i >= nPoses) err = "no such pose"; else { playing = false; moveAll(poses[i].a); }
   } else if (!strcmp(op, "play")) {
     if (testMode) err = "Turn off Test limits first";
-    else if (!nPoses) err = "Add some poses first"; else { wakeNext = NJ; prog = poses; progN = nPoses; progBuiltin = false; progName = "poses"; playing = true; playLoop = loopOn; playStep = -1; arrivedAt = 0; }
+    else if (!nPoses) err = "Add some poses first"; else { stopWhereItIs(); prog = poses; progN = nPoses; progBuiltin = false; progName = "poses"; playing = true; playLoop = loopOn; playStep = -1; arrivedAt = 0; }
   } else if (!strcmp(op, "stop")) { holdAll(); }
   else if (!strcmp(op, "clear")) { playing = false; nPoses = 0; savePoses(); }
   else err = "unknown";
@@ -470,21 +507,29 @@ esp_err_t seq_handler(httpd_req_t *req) {
 }
 
 esp_err_t light_handler(httpd_req_t *req) {
-  int v; char c[12];
-  if (qi(req, "on", v)) lightOn = v;
-  if (qi(req, "lv", v)) lightLevel = constrain(v, 1, 255);
-  if (qp(req, "c", c, sizeof c)) {            // colour as rrggbb
+  int on = -1, lv = -1; char c[12] = "";
+  qi(req, "on", on); qi(req, "lv", lv); qp(req, "c", c, sizeof c);
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (on >= 0) lightOn = on;
+  if (lv >= 0) lightLevel = constrain(lv, 1, 255);
+  if (c[0]) {                                // colour as rrggbb
     long x = strtol(c[0] == '#' ? c + 1 : c, NULL, 16);
     lightR = (x >> 16) & 0xFF; lightG = (x >> 8) & 0xFF; lightB = x & 0xFF;
   }
-  applyLight(); saveLight();
+  applyLight();
+  xSemaphoreGive(lock);
+  saveLight();
   return sendOk(req);
 }
 
+volatile int streamers = 0;        // browsers watching the video right now
+volatile bool camDirty = false;    // new camera settings wait for the stream to apply them between frames
+int camFsNow = -1;
 void applyCam() {
   sensor_t *s = esp_camera_sensor_get();
   if (!s) return;
-  s->set_framesize(s, (framesize_t)cam.fs);
+  if (!psramFound() && cam.fs != FRAMESIZE_QVGA) cam.fs = FRAMESIZE_QVGA;   // without PSRAM only the small picture fits
+  if (cam.fs != camFsNow) { s->set_framesize(s, (framesize_t)cam.fs); camFsNow = cam.fs; }
   s->set_vflip(s, cam.vf);
   s->set_hmirror(s, cam.hm);
   s->set_quality(s, cam.q);
@@ -496,7 +541,7 @@ esp_err_t cam_handler(httpd_req_t *req) {
   if (qi(req, "vf", v)) cam.vf = v ? 1 : 0;
   if (qi(req, "hm", v)) cam.hm = v ? 1 : 0;
   if (qi(req, "q", v)) cam.q = constrain(v, 10, 40);
-  if (camOk) applyCam();
+  if (camOk) { if (streamers > 0) camDirty = true; else applyCam(); }
   saveCam();
   return sendOk(req);
 }
@@ -504,12 +549,15 @@ esp_err_t cam_handler(httpd_req_t *req) {
 // New code over Wi-Fi: POST the .bin to /update with the header X-OTA-Password (upload.ps1 does it).
 // The PCA9685 keeps sending the last pulses while the ESP32 restarts, so the arm holds still.
 esp_err_t update_handler(httpd_req_t *req) {
-  char pass[48] = "";
-  httpd_req_get_hdr_value_str(req, "X-OTA-Password", pass, sizeof pass);
   if (!strcmp(OTA_PASSWORD, "") || !strcmp(OTA_PASSWORD, "CHANGE_ME")) {
     httpd_resp_set_status(req, "403 Forbidden"); httpd_resp_sendstr(req, "set OTA_PASSWORD in secrets.h first"); return ESP_FAIL;
   }
-  if (strcmp(pass, OTA_PASSWORD) != 0) { httpd_resp_set_status(req, "401 Unauthorized"); httpd_resp_sendstr(req, "wrong password"); return ESP_FAIL; }
+  char pass[72] = "";
+  bool hdrOk = httpd_req_get_hdr_value_str(req, "X-OTA-Password", pass, sizeof pass) == ESP_OK;
+  if (!hdrOk || strcmp(pass, OTA_PASSWORD) != 0) {
+    delay(1500);                      // slows down anyone guessing
+    httpd_resp_set_status(req, "401 Unauthorized"); httpd_resp_sendstr(req, "wrong password"); return ESP_FAIL;
+  }
   size_t total = req->content_len;
   if (total == 0 || otaBusy) { httpd_resp_set_status(req, "400 Bad Request"); httpd_resp_sendstr(req, otaBusy ? "an update is already running" : "empty upload"); return ESP_FAIL; }
   LOCKED(holdAll());
@@ -545,12 +593,26 @@ static const char *STREAM_TYPE = "multipart/x-mixed-replace;boundary=" PART_BOUN
 static const char *STREAM_BOUNDARY = "\r\n--" PART_BOUNDARY "\r\n";
 static const char *STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
 
+// The page (port 80) reads the stream (port 81) for colour tracking: allow only a page from this same address.
+static char allowOrigin[80];
+void allowOwnPage(httpd_req_t *req) {
+  char host[64] = "", origin[80] = "";
+  if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof host) != ESP_OK) return;
+  if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof origin) != ESP_OK) return;
+  char *colon = strchr(host, ':'); if (colon) *colon = 0;
+  char want[80]; snprintf(want, sizeof want, "http://%s", host);
+  if (!strcmp(origin, want)) { strcpy(allowOrigin, origin); httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", allowOrigin); }
+}
+
 esp_err_t stream_handler(httpd_req_t *req) {
-  if (!camOk) { httpd_resp_send_404(req); return ESP_FAIL; }
+  if (!camOk || otaBusy) { httpd_resp_send_404(req); return ESP_FAIL; }
   esp_err_t res = httpd_resp_set_type(req, STREAM_TYPE);
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  allowOwnPage(req);
+  streamers++;
   char part[64];
-  while (res == ESP_OK) {
+  while (res == ESP_OK && !otaBusy) {
+    if (camDirty) { camDirty = false; applyCam(); }
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) { delay(10); continue; }
     size_t hlen = snprintf(part, sizeof part, STREAM_PART, (unsigned)fb->len);
@@ -558,8 +620,8 @@ esp_err_t stream_handler(httpd_req_t *req) {
     if (res == ESP_OK) res = httpd_resp_send_chunk(req, part, hlen);
     if (res == ESP_OK) res = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
     esp_camera_fb_return(fb);
-    if (otaBusy) break;
   }
+  streamers--;
   return res;
 }
 
@@ -569,10 +631,21 @@ esp_err_t capture_handler(httpd_req_t *req) {
   if (!fb) { httpd_resp_send_500(req); return ESP_FAIL; }
   httpd_resp_set_type(req, "image/jpeg");
   httpd_resp_set_hdr(req, "Content-Disposition", "inline; filename=arm.jpg");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   esp_err_t r = httpd_resp_send(req, (const char *)fb->buf, fb->len);
   esp_camera_fb_return(fb);
   return r;
+}
+
+// Commands only count when they carry the header "X-Arm: 1". The page sends it; another web site open in the
+// same browser cannot (a plain link or picture has no custom headers), so it cannot move the arm.
+typedef esp_err_t (*Handler)(httpd_req_t *);
+esp_err_t guarded(httpd_req_t *req) {
+  char v[4] = "";
+  if (httpd_req_get_hdr_value_str(req, "X-Arm", v, sizeof v) != ESP_OK || strcmp(v, "1")) {
+    httpd_resp_set_status(req, "403 Forbidden"); return sendErr(req, "add the header X-Arm: 1");
+  }
+  return ((Handler)req->user_ctx)(req);
 }
 
 void startServers() {
@@ -581,21 +654,27 @@ void startServers() {
   c.stack_size = 8192;
   c.lru_purge_enable = true;   // a browser that went away never blocks the next one
   httpd_handle_t web = NULL;
-  struct { const char *uri; httpd_method_t m; esp_err_t (*h)(httpd_req_t *); } routes[] = {
-    {"/", HTTP_GET, page_handler}, {"/state", HTTP_GET, state_handler}, {"/status", HTTP_GET, status_handler},
-    {"/set", HTTP_GET, set_handler}, {"/home", HTTP_GET, home_handler}, {"/center", HTTP_GET, center_handler},
-    {"/hold", HTTP_GET, hold_handler}, {"/relax", HTTP_GET, relax_handler}, {"/grip", HTTP_GET, grip_handler},
-    {"/motion", HTTP_GET, motion_handler}, {"/cfg", HTTP_GET, cfg_handler}, {"/seq", HTTP_GET, seq_handler},
-    {"/cam", HTTP_GET, cam_handler}, {"/light", HTTP_GET, light_handler}, {"/test", HTTP_GET, test_handler}, {"/act", HTTP_GET, act_handler}, {"/jog", HTTP_GET, jog_handler}, {"/update", HTTP_POST, update_handler}};
+  struct { const char *uri; httpd_method_t m; Handler h; bool cmd; } routes[] = {
+    {"/", HTTP_GET, page_handler, false}, {"/state", HTTP_GET, state_handler, false}, {"/status", HTTP_GET, status_handler, false},
+    {"/capture", HTTP_GET, capture_handler, false}, {"/update", HTTP_POST, update_handler, false},
+    {"/set", HTTP_GET, set_handler, true}, {"/home", HTTP_GET, home_handler, true}, {"/center", HTTP_GET, center_handler, true},
+    {"/hold", HTTP_GET, hold_handler, true}, {"/relax", HTTP_GET, relax_handler, true}, {"/grip", HTTP_GET, grip_handler, true},
+    {"/motion", HTTP_GET, motion_handler, true}, {"/cfg", HTTP_GET, cfg_handler, true}, {"/seq", HTTP_GET, seq_handler, true},
+    {"/cam", HTTP_GET, cam_handler, true}, {"/light", HTTP_GET, light_handler, true}, {"/test", HTTP_GET, test_handler, true},
+    {"/act", HTTP_GET, act_handler, true}, {"/jog", HTTP_GET, jog_handler, true}};
   if (httpd_start(&web, &c) == ESP_OK)
-    for (auto &r : routes) { httpd_uri_t u = {}; u.uri = r.uri; u.method = r.m; u.handler = r.h; httpd_register_uri_handler(web, &u); }
+    for (auto &r : routes) {
+      httpd_uri_t u = {}; u.uri = r.uri; u.method = r.m;
+      u.handler = r.cmd ? guarded : r.h; u.user_ctx = (void *)r.h;
+      httpd_register_uri_handler(web, &u);
+    }
 
   httpd_config_t s = HTTPD_DEFAULT_CONFIG();
   s.server_port = 81; s.ctrl_port = 32769; s.max_open_sockets = 3; s.lru_purge_enable = true;
+  s.send_wait_timeout = 3;     // a phone that walked away is dropped quickly, so the next viewer gets the video
   httpd_handle_t streamer = NULL;
   if (httpd_start(&streamer, &s) == ESP_OK) {
     httpd_uri_t a = {}; a.uri = "/stream"; a.method = HTTP_GET; a.handler = stream_handler; httpd_register_uri_handler(streamer, &a);
-    httpd_uri_t b = {}; b.uri = "/capture"; b.method = HTTP_GET; b.handler = capture_handler; httpd_register_uri_handler(streamer, &b);
   }
 }
 
@@ -649,6 +728,28 @@ void scanI2c() {
   }
 }
 
+// After a restart with the servo board still powered (new code, reset button, loose wire): carry on from
+// where each servo is. A joint that was relaxed stays relaxed.
+void readWarm() {
+  for (int i = 0; i < NJ; i++) {
+    J[i].on = false; J[i].lastTicks = 0; J[i].vel = 0; wakeReq[i] = false;
+    uint8_t b[4];
+    if (pcaR(0x06 + 4 * i, b, 4) != 4) continue;
+    uint16_t on = b[0] | (b[1] << 8), off = b[2] | (b[3] << 8);
+    if (off & 0x1000) continue;
+    float a = ticksToAngle((off - on) & 0x0FFF);
+    if (a < -5 || a > 185) continue;
+    J[i].pos = J[i].target = constrain(a, 0, 180); J[i].on = true; J[i].lastTicks = angleToTicks(J[i].pos);
+  }
+}
+
+// Fresh start: the joints wake one after another at Rest. A new arm with nothing saved yet stays relaxed
+// until you press Rest, Ready or All to 90 on the page (nobody knows yet where it can safely go).
+void queueWake(bool warm) {
+  for (int i = 0; i < NJ; i++) if (!J[i].on) { J[i].pos = J[i].target = J[i].home; wakeReq[i] = !warm && calibrated; }
+  wakeAt = millis() + 300;
+}
+
 void setup() {
   Serial.begin(115200);
   delay(200);
@@ -664,26 +765,13 @@ void setup() {
   scanI2c();
   Serial.printf("I2C: %s\n", i2cFound[0] ? i2cFound : "nothing answered");
   if (!pcaOk) Serial.println("PCA9685 not found: check SDA GPIO 2, SCL GPIO 1, VCC 3V3 and GND");
-  else if (warm) {
-    // restarted while the servos were holding: carry on from where each one is
-    for (int i = 0; i < NJ; i++) {
-      uint8_t b[4];
-      if (pcaR(0x06 + 4 * i, b, 4) != 4) continue;
-      uint16_t on = b[0] | (b[1] << 8), off = b[2] | (b[3] << 8);
-      if (off & 0x1000) continue;
-      float a = ticksToAngle((off - on) & 0x0FFF);
-      if (a < -5 || a > 185) continue;
-      J[i].pos = J[i].target = constrain(a, 0, 180); J[i].on = true; J[i].lastTicks = angleToTicks(J[i].pos);
-    }
-    Serial.println("Servo board was already running: holding the arm where it is");
-  }
+  else if (warm) { readWarm(); Serial.println("Servo board was already running: holding the arm where it is"); }
 
   startCamera();
   startWifi();
   startServers();
 
-  // wake the servos that are not holding yet, one after another, at their rest positions
-  wakeNext = 0; wakeAt = millis() + 300;
+  queueWake(warm);
 }
 
 void loop() {
@@ -693,20 +781,13 @@ void loop() {
   if (dt >= 0.01f) {                     // 100 updates a second
     last = now;
     xSemaphoreTake(lock, portMAX_DELAY);
-    if (wakeNext < NJ && millis() >= wakeAt) {
-      while (wakeNext < NJ && J[wakeNext].on) wakeNext++;
-      if (wakeNext < NJ) {
-        Joint &j = J[wakeNext];
-        j.pos = j.target = j.home; j.vel = 0; j.on = true;
-        wakeNext++; wakeAt = millis() + START_GAP_MS;
-      }
-    }
+    if (pcaOk) wakeTick();
     if (!otaBusy) playTick();
     motionStep(min(dt, 0.05f));
     xSemaphoreGive(lock);
   }
   static uint32_t nextLook = 0;
-  if (!pcaOk && millis() > nextLook) {    // not found yet: keep looking, so a loose wire can be fixed without a restart
+  if (!pcaOk && (int32_t)(millis() - nextLook) >= 0) {    // not found yet: keep looking, so a loose wire can be fixed without a restart
     nextLook = millis() + 2000;
     bool warm;
     // only the PCA9685's own address, outside the lock: with the board unpowered the bus has no pull-ups
@@ -714,13 +795,14 @@ void loop() {
     if (pcaBegin(warm)) {
       scanI2c();
       xSemaphoreTake(lock, portMAX_DELAY);
-      pcaOk = true;
-      for (int i = 0; i < NJ; i++) { J[i].on = false; J[i].lastTicks = -1; J[i].pos = J[i].target = J[i].home; }
-      wakeNext = 0; wakeAt = millis() + 300;
-      Serial.println("PCA9685 found: waking the servos");
+      pcaOk = true; i2cErrors = 0;
+      if (warm) readWarm();             // it kept its pulses: hold where it is, no drop
+      else for (int i = 0; i < NJ; i++) { J[i].on = false; J[i].lastTicks = -1; }
+      queueWake(warm);
+      Serial.println(warm ? "PCA9685 back: holding the arm" : "PCA9685 found: waking the servos");
       xSemaphoreGive(lock);
     }
   }
-  if (restartAtMs && millis() > restartAtMs) ESP.restart();
+  if (restartAtMs && (int32_t)(millis() - restartAtMs) >= 0) ESP.restart();
   delay(1);
 }
