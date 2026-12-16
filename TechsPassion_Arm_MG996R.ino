@@ -20,7 +20,7 @@
 #include "esp_http_server.h"
 #include "secrets.h"  // WIFI_SSID / WIFI_PASSWORD / AP_SSID / AP_PASSWORD / OTA_PASSWORD
 
-#define FW_VERSION "1.3.0"
+#define FW_VERSION "1.3.1"
 #define HOSTNAME   "techspassion-arm"
 
 // ---------------------------------------------------------------- pins
@@ -142,8 +142,8 @@ const char *camSizeName() { for (auto &c : CAM_SIZES) if (c.fs == cam.fs) return
 char i2cFound[64] = "";   // what answered on the I2C bus, for the page
 
 // ---------------------------------------------------------------- PCA9685
-void pcaW(uint8_t reg, uint8_t v) {
-  Wire.beginTransmission(PCA_ADDR); Wire.write(reg); Wire.write(v); Wire.endTransmission();
+bool pcaW(uint8_t reg, uint8_t v) {
+  Wire.beginTransmission(PCA_ADDR); Wire.write(reg); Wire.write(v); return Wire.endTransmission() == 0;
 }
 int pcaR(uint8_t reg, uint8_t *buf, int n) {
   Wire.beginTransmission(PCA_ADDR); Wire.write(reg);
@@ -173,12 +173,14 @@ bool pcaBegin(bool &warm) {
   if (Wire.endTransmission() != 0) return false;
   uint8_t mode1 = 0, pre = 0;
   bool readOk = pcaR(0x00, &mode1, 1) == 1 && pcaR(0xFE, &pre, 1) == 1;
-  if (readOk && pre == PCA_PRESCALE && !(mode1 & 0x10) && (mode1 & 0x20)) { warm = true; return true; }
-  pcaW(0x00, 0x30);                 // sleep (and auto-increment), so the prescaler can be set
-  pcaW(0xFE, PCA_PRESCALE);
-  pcaW(0x01, 0x04);                 // totem-pole outputs
-  pcaW(0xFA, 0); pcaW(0xFB, 0); pcaW(0xFC, 0); pcaW(0xFD, 0x10);   // every output off before waking: no stray pulse
-  pcaW(0x00, 0x20);                 // wake, register auto-increment
+  if (!readOk) return false;
+  if (pre == PCA_PRESCALE && !(mode1 & 0x10) && (mode1 & 0x20)) { warm = true; return true; }
+  bool ok = pcaW(0x00, 0x30);       // sleep (and auto-increment), so the prescaler can be set
+  ok = ok && pcaW(0xFE, PCA_PRESCALE);
+  ok = ok && pcaW(0x01, 0x04);      // totem-pole outputs
+  ok = ok && pcaW(0xFA, 0) && pcaW(0xFB, 0) && pcaW(0xFC, 0) && pcaW(0xFD, 0x10);   // every output off before waking: no stray pulse
+  ok = ok && pcaW(0x00, 0x20);      // wake, register auto-increment
+  if (!ok) return false;
   delay(1);
   for (int ch = 0; ch < 16; ch++) pcaOff(ch);
   return true;
@@ -189,6 +191,7 @@ void saveJoints() {
   float h[NJ], mn[NJ], mx[NJ];
   for (int i = 0; i < NJ; i++) { h[i] = J[i].home; mn[i] = J[i].minA; mx[i] = J[i].maxA; }
   prefs.putBytes("home", h, sizeof h); prefs.putBytes("min", mn, sizeof mn); prefs.putBytes("max", mx, sizeof mx);
+  calibrated = true;
 }
 void saveMotion() { prefs.putFloat("speed", speedDps); prefs.putFloat("accel", accelDps2); prefs.putBool("gmax", gripOpenIsMax); }
 void savePoses() { prefs.putInt("np", nPoses); prefs.putBytes("poses", poses, sizeof(Pose) * nPoses); }
@@ -243,7 +246,7 @@ void moveAll(const float *a, float pct = 100) {        // all joints together: e
 
 void holdAll() { for (int i = 0; i < NJ; i++) { J[i].target = J[i].pos; J[i].vel = 0; wakeReq[i] = false; } playing = false; }
 void relaxAll() { playing = false; for (int i = 0; i < NJ; i++) { J[i].on = false; J[i].vel = 0; J[i].target = J[i].pos; wakeReq[i] = false; } }
-void stopWhereItIs() { for (int i = 0; i < NJ; i++) if (J[i].on) J[i].target = J[i].pos; }   // a new program starts from here
+void stopWhereItIs() { for (int i = 0; i < NJ; i++) { if (J[i].on) J[i].target = J[i].pos; wakeReq[i] = false; } }   // a new program starts from here
 void wakeTick() {               // power the next waiting joint (called from loop under the lock)
   if ((int32_t)(millis() - wakeAt) < 0) return;
   for (int i = 0; i < NJ; i++) if (wakeReq[i] && !J[i].on) {
@@ -253,16 +256,23 @@ void wakeTick() {               // power the next waiting joint (called from loo
 
 bool allArrived() {
   for (int i = 0; i < NJ; i++) if (wakeReq[i]) return false;
+  if ((int32_t)(millis() - wakeAt) < 0) return false;
   for (int i = 0; i < NJ; i++) if (J[i].on && (fabsf(J[i].target - J[i].pos) > 0.05f || fabsf(J[i].vel) > 0.5f)) return false;
   return true;
 }
 
 // Each joint speeds up and slows down gently (trapezoid profile), so the arm never jerks,
 // and a slider that jumps is followed smoothly.
+void i2cLost() {           // 25 failed writes in a row: the servo board is gone, stop and look for it again
+  if (++i2cErrors < 25) return;
+  pcaOk = false; playing = false; playStep = -1;
+  Serial.println("PCA9685 stopped answering: looking for it again");
+}
+
 void motionStep(float dt) {
   for (int i = 0; i < NJ; i++) {
     Joint &j = J[i];
-    if (!j.on) { if (j.lastTicks != 0 && pcaOk && pcaOff(i)) j.lastTicks = 0; continue; }
+    if (!j.on) { if (j.lastTicks != 0 && pcaOk) { if (pcaOff(i)) { j.lastTicks = 0; i2cErrors = 0; } else i2cLost(); } continue; }
     float d = j.target - j.pos;
     float vcap = min(j.vlim, sqrtf(2.0f * accelDps2 * fabsf(d)));
     float want = d >= 0 ? vcap : -vcap;
@@ -280,7 +290,7 @@ void motionStep(float dt) {
     int t = angleToTicks(j.pos);
     if (t != j.lastTicks && pcaOk) {
       if (pcaPulse(i, t)) { j.lastTicks = t; i2cErrors = 0; }
-      else if (++i2cErrors > 25) { pcaOk = false; Serial.println("PCA9685 stopped answering: looking for it again"); }
+      else i2cLost();
     }
   }
 }
@@ -310,7 +320,11 @@ bool qf(httpd_req_t *req, const char *key, float &v) {
   float x = strtof(b, &end); if (end == b || !isfinite(x)) return false;   // "nan", "inf" or text: ignored
   v = x; return true;
 }
-bool qi(httpd_req_t *req, const char *key, int &v) { char b[24]; if (!qp(req, key, b, sizeof b)) return false; v = atoi(b); return true; }
+bool qi(httpd_req_t *req, const char *key, int &v) {
+  char b[24], *end; if (!qp(req, key, b, sizeof b)) return false;
+  long x = strtol(b, &end, 10); if (end == b) return false;   // blank or text: ignored
+  v = (int)x; return true;
+}
 
 esp_err_t sendJson(httpd_req_t *req, const char *s) {
   httpd_resp_set_type(req, "application/json");
@@ -420,7 +434,7 @@ esp_err_t act_handler(httpd_req_t *req) {
   return sendOk(req);
 }
 
-// Small moves from where each joint is heading now (camera tracking uses this): b, s, e, w, g in degrees.
+// Small moves from where each joint is now (camera tracking uses this): b, s, e, w, g in degrees.
 esp_err_t jog_handler(httpd_req_t *req) {
   const char *keys[NJ] = {"b", "s", "e", "w", "g"};
   float d[NJ] = {0}; bool any = false;
@@ -441,7 +455,7 @@ esp_err_t test_handler(httpd_req_t *req) {
     for (int i = 0; i < NJ; i++) {
       bool outside = J[i].pos < J[i].minA || J[i].pos > J[i].maxA;
       J[i].target = clampJ(i, J[i].target);
-      J[i].vlim = (!on && outside) ? TEST_SPEED : topSpeed();   // back inside the limits slowly
+      J[i].vlim = (!on && outside) ? min(speedDps, TEST_SPEED) : topSpeed();   // back inside the limits slowly
     });
   return sendOk(req);
 }
@@ -467,7 +481,7 @@ esp_err_t cfg_handler(httpd_req_t *req) {
   int j, here = 0, minHere = 0, maxHere = 0;
   if (!qi(req, "j", j) || j < 0 || j >= NJ) return sendErr(req, "bad joint");
   float h = J[j].home, mn = J[j].minA, mx = J[j].maxA;
-  qf(req, "home", h); qf(req, "min", mn); qf(req, "max", mx); qi(req, "here", here);
+  bool homeGiven = qf(req, "home", h); qf(req, "min", mn); qf(req, "max", mx); qi(req, "here", here);
   qi(req, "minhere", minHere); qi(req, "maxhere", maxHere);
   if (here || minHere || maxHere) {          // where the joint really is now, and stop it there
     float p;
@@ -478,7 +492,8 @@ esp_err_t cfg_handler(httpd_req_t *req) {
   }
   mn = constrain(mn, 0, 180); mx = constrain(mx, 0, 180);
   if (mn > mx - 2) return sendErr(req, "Min must be below Max");
-  if (h < mn || h > mx) return sendErr(req, "Rest must be between Min and Max: save the limits first");
+  if ((here || homeGiven) && (h < mn || h > mx)) return sendErr(req, "Rest must be between Min and Max");
+  h = constrain(h, mn, mx);       // Min here / Max here: Rest moves inside the new range if it has to
   LOCKED(J[j].home = h; J[j].minA = mn; J[j].maxA = mx; J[j].target = clampJ(j, J[j].target); J[j].vlim = topSpeed(); saveJoints());
   return sendOk(req);
 }
@@ -538,6 +553,7 @@ esp_err_t cam_handler(httpd_req_t *req) {
   int v;
   char fs[8];
   if (qp(req, "fs", fs, sizeof fs)) for (auto &c : CAM_SIZES) if (!strcmp(fs, c.name)) cam.fs = c.fs;
+  if (!psramFound()) cam.fs = FRAMESIZE_QVGA;
   if (qi(req, "vf", v)) cam.vf = v ? 1 : 0;
   if (qi(req, "hm", v)) cam.hm = v ? 1 : 0;
   if (qi(req, "q", v)) cam.q = constrain(v, 10, 40);
@@ -627,6 +643,7 @@ esp_err_t stream_handler(httpd_req_t *req) {
 
 esp_err_t capture_handler(httpd_req_t *req) {
   if (!camOk) { httpd_resp_send_404(req); return ESP_FAIL; }
+  if (!psramFound() && streamers > 0) { httpd_resp_set_status(req, "503 Service Unavailable"); httpd_resp_sendstr(req, "the video is using the only picture buffer"); return ESP_FAIL; }
   camera_fb_t *fb = esp_camera_fb_get();
   if (!fb) { httpd_resp_send_500(req); return ESP_FAIL; }
   httpd_resp_set_type(req, "image/jpeg");
@@ -721,11 +738,12 @@ void startWifi() {
 }
 
 void scanI2c() {
-  int n = 0; i2cFound[0] = 0;
+  char found[sizeof i2cFound] = ""; int n = 0;
   for (uint8_t a = 1; a < 127; a++) {
     Wire.beginTransmission(a);
-    if (Wire.endTransmission() == 0 && n < (int)sizeof i2cFound - 6) n += snprintf(i2cFound + n, sizeof i2cFound - n, "%s0x%02X", n ? " " : "", a);
+    if (Wire.endTransmission() == 0 && n < (int)sizeof found - 6) n += snprintf(found + n, sizeof found - n, "%s0x%02X", n ? " " : "", a);
   }
+  xSemaphoreTake(lock, portMAX_DELAY); strcpy(i2cFound, found); xSemaphoreGive(lock);
 }
 
 // After a restart with the servo board still powered (new code, reset button, loose wire): carry on from
@@ -767,11 +785,11 @@ void setup() {
   if (!pcaOk) Serial.println("PCA9685 not found: check SDA GPIO 2, SCL GPIO 1, VCC 3V3 and GND");
   else if (warm) { readWarm(); Serial.println("Servo board was already running: holding the arm where it is"); }
 
+  if (pcaOk) queueWake(warm);
+
   startCamera();
   startWifi();
   startServers();
-
-  queueWake(warm);
 }
 
 void loop() {
@@ -782,7 +800,7 @@ void loop() {
     last = now;
     xSemaphoreTake(lock, portMAX_DELAY);
     if (pcaOk) wakeTick();
-    if (!otaBusy) playTick();
+    if (!otaBusy && pcaOk) playTick();
     motionStep(min(dt, 0.05f));
     xSemaphoreGive(lock);
   }
@@ -795,7 +813,7 @@ void loop() {
     if (pcaBegin(warm)) {
       scanI2c();
       xSemaphoreTake(lock, portMAX_DELAY);
-      pcaOk = true; i2cErrors = 0;
+      pcaOk = true; i2cErrors = 0; playing = false; playStep = -1;
       if (warm) readWarm();             // it kept its pulses: hold where it is, no drop
       else for (int i = 0; i < NJ; i++) { J[i].on = false; J[i].lastTicks = -1; }
       queueWake(warm);

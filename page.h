@@ -13,7 +13,7 @@ header b{font-size:18px;letter-spacing:.5px}header b span{color:var(--light)}
 .chip{font-size:12px;padding:3px 8px;border-radius:10px;background:var(--card);border:1px solid var(--line);color:var(--dim)}
 .chip.ok{color:#8fe3a1;border-color:#2f6b3e}.chip.bad{color:#ff9a9a;border-color:#7a2a2a}
 main{display:grid;grid-template-columns:minmax(300px,1.15fr) minmax(300px,1fr);gap:14px;padding:14px;max-width:1400px;margin:auto}
-@media(max-width:820px){main{grid-template-columns:1fr}}
+@media(max-width:820px){main{grid-template-columns:1fr}}section{min-width:0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
 h3{margin:0 0 10px;font-size:14px;text-transform:uppercase;letter-spacing:1px;color:var(--dim)}
 #cam{width:100%;border-radius:8px;background:#000;display:block;min-height:200px}
@@ -56,8 +56,8 @@ kbd{background:#0a1522;border:1px solid var(--line);border-radius:4px;padding:0 
   <button class="alt" onclick="trk.halt();api('/hold')">Stop</button><span id="ts" class="dim"></span></div>
   <div class="row" style="margin-top:8px"><label>Colour match <input type="range" id="tol" min="6" max="60" value="18" onchange="trk.save()"></label>
   <label><input type="checkbox" id="fx" onchange="trk.save()"> Swap left/right</label><label><input type="checkbox" id="fy" onchange="trk.save()"> Swap up/down</label></div>
-  <div class="row" style="margin-top:8px"><button class="alt sm" onclick="trk.teach()">Teach grab spot</button><button class="alt sm" onclick="trk.fwd(1)">Test forward</button>
-  <button class="alt sm" onclick="trk.fwd(-1)">Test back</button><label><input type="checkbox" id="ff" onchange="trk.save()"> Swap forward</label></div></div>
+  <div class="row" style="margin-top:8px"><button class="alt sm" onclick="trk.teach()">Teach grab spot</button><button class="alt sm" onclick="trk.halt();trk.fwd(1)">Test forward</button>
+  <button class="alt sm" onclick="trk.halt();trk.fwd(-1)">Test back</button><label><input type="checkbox" id="ff" onchange="trk.save()"> Swap forward</label></div></div>
  <div class="card" style="margin-top:14px"><h3>Poses</h3>
   <div class="row"><button onclick="api('/seq?op=add&pause='+gv('pause'))">Add current pose</button>
   <label>Pause after (ms) <input type="number" id="pause" value="500" min="0" max="60000" step="100"></label></div>
@@ -92,8 +92,9 @@ function toast(t){const m=$('msg');m.textContent=t;m.style.display='block';clear
 function get(u,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||2500);return fetch(u,{cache:'no-store',signal:c.signal,headers:{'X-Arm':'1'}}).finally(()=>clearTimeout(t))}
 // a control the user touched in the last moment is not overwritten by the regular refresh (phones do not always focus it)
 ['pointerdown','input','change'].forEach(ev=>document.addEventListener(ev,e=>{if(e.target&&e.target.id)T[e.target.id]=Date.now()},true));
-const mine=id=>document.activeElement===$(id)||Date.now()-(T[id]||0)<1500;
-addEventListener('pointerup',()=>{if(drag>=0){grace[drag]=Date.now()+500;drag=-1}});addEventListener('pointercancel',()=>{if(drag>=0){grace[drag]=Date.now()+500;drag=-1}});
+let held='';document.addEventListener('pointerdown',e=>{held=e.target&&e.target.id||''},true);
+const mine=id=>held===id||document.activeElement===$(id)||Date.now()-(T[id]||0)<1500;
+addEventListener('pointerup',()=>{held='';if(drag>=0){grace[drag]=Date.now()+500;drag=-1}});addEventListener('pointercancel',()=>{held='';if(drag>=0){grace[drag]=Date.now()+500;drag=-1}});
 const HANDS=['/set','/home','/center','/hold','/relax','/seq','/act','/grip','/test'];
 function api(p){if(trk.mode!='off'&&HANDS.some(h=>p.startsWith(h)))trk.halt();return get(p+(p.includes('?')?'&':'?')+'t='+Date.now()).then(r=>r.json()).then(j=>{if(j&&j.err)toast(j.err);poll();return j}).catch(()=>toast('No answer from the arm'))}
 function confirmClear(){return confirm('Delete all saved poses?')}
@@ -119,26 +120,26 @@ function render(){const s=S;chip('c-wifi',miss<3,miss>=3?'No answer from the arm
  $('gmax').checked=!!s.gmax;const tm=$('tm');tm.textContent='Test limits: '+(s.test?'ON':'off');tm.className=s.test?'red':'alt';$('tmh').style.display=s.test?'block':'none';const lt=$('lt');lt.textContent=s.light.on?'Light on':'Light off';lt.className=s.light.on?'':'alt';
  if(!mine('lc'))$('lc').value=s.light.c;if(!mine('lv'))$('lv').value=s.light.lv;
  if(!mine('q')&&!mine('fs')&&!mine('vf')&&!mine('hm')){$('fs').value=s.camcfg.fs;$('vf').checked=!!s.camcfg.vf;$('hm').checked=!!s.camcfg.hm;$('q').value=s.camcfg.q}
- const pk=JSON.stringify([s.poses,s.step]);if(pk!=posesKey){posesKey=pk;$('poses').innerHTML=s.poses.map((p,k)=>`<tr${s.step==k?' style="background:#1d3a57"':''}><td>${k+1}</td>${p.slice(0,5).map(v=>'<td>'+v.toFixed(1)+'</td>').join('')}<td>${p[5]}</td>
+ const ps=s.play&&s.act=='poses'?s.step:-1,pk=JSON.stringify([s.poses,ps]);if(pk!=posesKey){posesKey=pk;$('poses').innerHTML=s.poses.map((p,k)=>`<tr${ps==k?' style="background:#1d3a57"':''}><td>${k+1}</td>${p.slice(0,5).map(v=>'<td>'+v.toFixed(1)+'</td>').join('')}<td>${p[5]}</td>
   <td><button class="sm" onclick="api('/seq?op=go&i=${k}')">Go</button> <button class="alt sm" onclick="api('/seq?op=del&i=${k}')">x</button></td></tr>`).join('')||'<tr><td colspan="8" class="dim">No poses yet: move the arm, then "Add current pose".</td></tr>'}
  $('playing').textContent=s.play&&s.act=='poses'?('Playing pose '+(s.step+1)+(s.loop?' (loop)':'')):'';
  if(!$('acts').children.length)$('acts').innerHTML=s.acts.filter(([n])=>n!='ready').map(([n,l])=>`<button id="a-${n}" onclick="api('/act?name=${n}&loop='+($('actloop').checked?1:0))">${l}</button>`).join('');
  s.acts.filter(([n])=>n!='ready').forEach(([n])=>{$('a-'+n).className=s.play&&s.act==n?'red':''})}
-let busy=false;function poll(){if(busy)return;busy=true;get('/state?t='+Date.now(),2000).then(r=>r.json()).then(s=>{S=s;miss=0;if(!built)build();render()}).catch(()=>{if(++miss>=3&&S)render()}).finally(()=>busy=false)}
+let busy=false,stateAt=0;function poll(){if(busy)return;busy=true;const at=Date.now();get('/state?t='+Date.now(),2000).then(r=>r.json()).then(s=>{S=s;stateAt=at;miss=0;if(!built)build();render()}).catch(()=>{if(++miss>=3&&S)render()}).finally(()=>busy=false)}
 function camSet(){api('/cam?fs='+gv('fs')+'&vf='+($('vf').checked?1:0)+'&hm='+($('hm').checked?1:0)+'&q='+gv('q'))}
 function snap(){const im=$('cam');if(!im.naturalWidth){toast('Camera picture not ready');return}const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;
  try{c.getContext('2d').drawImage(im,0,0);c.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='arm-'+Date.now()+'.jpg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)},'image/jpeg',0.92)}
  catch(e){window.open('/capture?t='+Date.now(),'_blank')}}
-document.addEventListener('keydown',e=>{if(e.target.tagName=='INPUT'||e.target.tagName=='SELECT'||!S)return;const k=e.key.toLowerCase();
+document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.target.tagName=='INPUT'||e.target.tagName=='SELECT'||!S)return;const k=e.key.toLowerCase();
  if(k==' '){e.preventDefault();api('/hold');return}if(k=='h'){api('/home');return}if(k=='l'){api('/light?on='+(S.light.on?0:1));return}const x=K.indexOf(k);if(x<0)return;
  const i=x%5,d=(x<5?1:-1)*(e.shiftKey?5:2);nudge(i,d)});
 $('cam').crossOrigin='anonymous';$('cam').src='http://'+location.hostname+':81/stream';$('cam').onerror=()=>setTimeout(()=>{$('cam').src='http://'+location.hostname+':81/stream?'+Date.now()},2000);
 
 // ---- follow and catch: the page looks at the camera picture itself, the arm only gets small moves
-const trk={mode:'off',pick:null,goal:null,b:null,lost:0,ok:0,steps:0,busy:false,tm:[],lifting:false,ow:0,oh:0,
+const trk={mode:'off',pick:null,goal:null,b:null,lost:0,ok:0,steps:0,busy:false,tm:[],lifting:false,liftAt:0,waitUntil:0,gen:0,ow:0,oh:0,
  later(f,ms){this.tm.push(setTimeout(f,ms))},
  call(p){return get(p+(p.includes('?')?'&':'?')+'t='+Date.now(),2000).then(r=>r.json()).catch(()=>({}))},
- halt(t){this.tm.forEach(clearTimeout);this.tm=[];this.mode='off';this.lifting=false;this.ui();this.status(t||'')},
+ halt(t){this.gen++;this.tm.forEach(clearTimeout);this.tm=[];this.mode='off';this.lifting=false;this.waitUntil=0;this.ui();this.status(t||'')},
  ui(){$('fb').textContent='Follow: '+(this.mode=='follow'?'on':'off');$('fb').className=this.mode=='follow'?'':'alt';$('cb').className=this.mode=='catch'?'red':'alt'},
  pc:Object.assign(document.createElement('canvas'),{width:96,height:72}),
  load(){try{const c=JSON.parse(localStorage.armTrk||'{}');this.pick=c.pick||null;this.goal=c.goal||null;
@@ -168,16 +169,17 @@ const trk={mode:'off',pick:null,goal:null,b:null,lost:0,ok:0,steps:0,busy:false,
   if(!this.pick){toast('Click the object in the picture first');return}
   if(m=='catch'&&!this.goal){toast('Teach the grab spot first');return}
   if(S&&S.test){toast('Turn off Test limits first');return}
-  this.halt();this.mode=m;this.steps=0;this.ok=0;this.lost=0;this.phase='seek';this.ui();
-  const r=await this.call('/act?name=ready');if(this.mode!=m)return;
+  this.halt();const g=this.gen;this.mode=m;this.steps=0;this.ok=0;this.lost=0;this.phase='seek';this.lifting=true;this.liftAt=Infinity;this.ui();
+  const r=await this.call('/act?name=ready');if(this.gen!=g)return;
   if(!r.ok){this.halt(r.err||'The arm did not answer');return}
-  this.lifting=true;this.status('Lifting to Ready')},
+  this.liftAt=Date.now();this.status('Lifting to Ready')},
  teach(){if(!this.b){toast('I cannot see the object');return}this.goal={x:this.b.x,y:this.b.y,a:this.b.a};this.save();toast('Grab spot saved')},
  fwd(k){const f=$('ff').checked?-1:1,v=Math.max(-10,Math.min(10,-3*k*f));this.call(`/jog?s=${v}&e=${v}`).then(r=>{if(r.err)toast(r.err)})},
  jog(q){this.busy=true;return get('/jog?'+q+'&t='+Date.now(),1500).catch(()=>{}).finally(()=>this.busy=false)},
  async tick(){if(this.mode=='off'&&!this.pick)return;this.b=this.find();this.draw();if(this.mode=='off'||this.busy)return;
-  if(this.lifting){if(!S||S.play)return;this.lifting=false;   // Ready reached: start looking
-   if(this.mode=='catch'){this.call('/grip?open=1');this.busy=true;this.later(()=>{this.busy=false},700)}
+  if(Date.now()<this.waitUntil)return;
+  if(this.lifting){if(!S||stateAt<=this.liftAt||S.play)return;this.lifting=false;   // a reading taken after the command says Ready is done
+   if(this.mode=='catch'){this.call('/grip?open=1');this.waitUntil=Date.now()+700}
    this.status(this.mode=='follow'?'Following':'Looking for it');return}
   if(!this.b){if(++this.lost>8)this.status('Lost it: hold the object in view');return}this.lost=0;
   const g=this.goal||{x:.5,y:.5,a:.08},ex=this.b.x-g.x,ey=this.b.y-g.y,sx=$('fx').checked?-1:1,sy=$('fy').checked?-1:1,f=$('ff').checked?-1:1;
