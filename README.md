@@ -4,6 +4,10 @@ A 3D-printed robot arm with five **MG996R** servos, a **PCA9685** servo board an
 riding on the gripper. The arm hosts its own web page: open it on your phone or computer and control the arm while
 you watch through the gripper's camera. No app, no cloud.
 
+- **Build video:** [I Built a 3D Printed Robot Arm That Can See](https://youtu.be/U-iNxv_DoQw)
+- **3D print files (STL):** [Thingiverse](https://www.thingiverse.com/thing:7453053)
+- **Parts list:** [Amazon](https://amzn.to/4lZIsEG) (affiliate link)
+
 ![The TechsPassion Arm with the ESP32-S3-CAM on the gripper](images/arm.png)
 
 ## What it can do
