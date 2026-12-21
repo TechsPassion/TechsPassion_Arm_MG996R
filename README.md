@@ -1,27 +1,25 @@
 # TechsPassion Arm MG996R
 
-A 3D-printed robot arm with five **MG996R** servos, a **PCA9685** servo board and an **ESP32-S3 camera board**
-riding on the gripper. The arm hosts its own web page: open it on your phone or computer and control the arm while
-you watch through the gripper's camera. No app, no cloud.
+A 3D-printed robot arm: five MG996R servos, a PCA9685 servo board, and an ESP32-S3 camera board on the gripper.
+The arm runs its own web page, so you control it from your phone or computer and watch through the gripper camera.
+No app and no cloud needed.
 
-- **Build video:** [I Built a 3D Printed Robot Arm That Can See](https://youtu.be/U-iNxv_DoQw)
-- **3D print files (STL):** [Thingiverse](https://www.thingiverse.com/thing:7453053)
-- **Parts list:** [Amazon](https://amzn.to/4lZIsEG) (affiliate link)
+- Build video: [I Built a 3D Printed Robot Arm That Can See](https://youtu.be/U-iNxv_DoQw)
+- 3D print files (STL): [Thingiverse](https://www.thingiverse.com/thing:7453053)
+- Parts list: [Amazon](https://amzn.to/4lZIsEG) (affiliate link)
 
 ![The TechsPassion Arm with the ESP32-S3-CAM on the gripper](images/arm.png)
 
 ## What it can do
 
-- **Live camera** from the gripper, plus photos saved straight from the page
-- **Smooth motion**: joints speed up and slow down gently, and move together so they all arrive at once
-- **Rest and Ready**: it starts at a safe Rest position you choose; every built-in move lifts to Ready (arm joints at
-  90°, gripper closed), plays, and settles back to Rest
-- **Built-in moves**: wave, nod, shake, bow, look around, dance, gripper snap, pick and place, stretch
-- **Your own poses**: save up to 30 and play them back, once or in a loop
-- **Follow and catch**: click a coloured object in the picture; the arm follows it, or reaches, grabs and lifts it
-- **Safe limits** for every joint, with a slow test mode to find them. A joint never runs past its limit, even when
-  you pull a slider back in a hurry
-- **RGB light**, **Wi-Fi hotspot** fallback and **updates over Wi-Fi**
+- Live camera from the gripper, and you can save photos from the page
+- Smooth motion: joints ramp up and down, and arrive at the same time
+- A Rest position you choose. Built-in moves lift to Ready (all joints at 90°, gripper closed), play, then go back to Rest
+- Built-in moves: wave, nod, shake, bow, look around, dance, gripper snap, pick and place, stretch
+- Save up to 30 of your own poses and play them back once or on a loop
+- Follow and catch: click a coloured object in the picture and the arm follows it, or reaches for it and picks it up
+- Limits for every joint, plus a slow test mode for finding them
+- RGB light, a Wi-Fi hotspot if your network isn't there, and updates over Wi-Fi
 
 ![The arm's web page](images/web-page.jpg)
 
@@ -53,13 +51,13 @@ Servos plug into PCA9685 channels **0 base, 1 shoulder, 2 elbow, 3 wrist, 4 grip
 
 ## Setup
 
-1. **Arduino IDE 2** with **esp32 by Espressif Systems 3.x** (tested with 3.3.12). No extra libraries needed.
-2. **Copy `secrets.h.example` to `secrets.h`** and fill it in: your 2.4 GHz Wi-Fi, a hotspot password
+1. Arduino IDE 2 with "esp32 by Espressif Systems" 3.x (tested with 3.3.12). No extra libraries needed.
+2. Copy `secrets.h.example` to `secrets.h` and fill it in: your 2.4 GHz Wi-Fi, a hotspot password
    (8+ characters) and an upload password. Wi-Fi uploads stay off until you change `CHANGE_ME`.
    `secrets.h` is ignored by git, so your passwords stay on your computer.
-3. **Board settings**: ESP32S3 Dev Module, PSRAM **OPI PSRAM**, the default partition scheme (the sketch uses about
-   82% of it, with room for updates over Wi-Fi).
-4. **Upload** over USB the first time. After that, over Wi-Fi: `.\upload.ps1 -Arm <the arm's address>`
+3. Board settings: ESP32S3 Dev Module, PSRAM "OPI PSRAM", default partition scheme (the sketch uses about
+   83% of it, which still leaves room for Wi-Fi updates).
+4. Upload over USB the first time. After that, over Wi-Fi: `.\upload.ps1 -Arm <the arm's address>`
    (Windows with Arduino IDE 2; on other systems export the .bin from the IDE and POST it to `/update` with the
    header `X-OTA-Password`).
 
@@ -74,7 +72,7 @@ Servos plug into PCA9685 channels **0 base, 1 shoulder, 2 elbow, 3 wrist, 4 grip
    on each joint.
 4. Try the moves one at a time with the arm clear of everything.
 
-**Follow and catch**: click the object to pick its colour, hold it between the open jaws and press
+Follow and catch: click the object to pick its colour, hold it between the open jaws and press
 **Teach grab spot**. Press **Test forward** once: if the arm pulls back instead of reaching, tick **Swap forward**
 (and **Swap left/right** or **Swap up/down** if Follow moves the wrong way). Then **Catch it**. Bright, plain colours work best. MG996R servos can lift light things only
 (about 50–100 g close to the base).
